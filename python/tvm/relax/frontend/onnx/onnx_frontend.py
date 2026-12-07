@@ -87,22 +87,6 @@ def get_type(elem_type: str | int) -> str:
     if isinstance(elem_type, str):
         return elem_type
 
-    # ONNX's numpy mapping reports the storage dtype. Float8 codes therefore
-    # come back as float32, and a float8 graph is imported as float32.
-    try:
-        from onnx import TensorProto  # pylint: disable=import-outside-toplevel
-    except ImportError as exception:
-        raise ImportError(f"Unable to import onnx which is required {exception}")
-
-    float8_dtype = {
-        int(TensorProto.FLOAT8E4M3FN): "float8_e4m3fn",
-        int(TensorProto.FLOAT8E4M3FNUZ): "float8_e4m3fnuz",
-        int(TensorProto.FLOAT8E5M2): "float8_e5m2",
-        int(TensorProto.FLOAT8E5M2FNUZ): "float8_e5m2fnuz",
-    }.get(int(elem_type) if isinstance(elem_type, int) else -1)
-    if float8_dtype is not None:
-        return float8_dtype
-
     try:
         from onnx.helper import (  # pylint: disable=import-outside-toplevel
             tensor_dtype_to_np_dtype,
