@@ -38,6 +38,7 @@ def quantize(
     zero_point: Expr,
     axis: int = -1,
     out_dtype: str = "int8",
+    block_size: int = 0,
     *,
     ty=None,
     loc: Location = UNKNOWN_LOC,
@@ -47,6 +48,11 @@ def quantize(
     The output shape is the same as input shape.
 
     Q_output = clamp((round(input_tensor/scale) + zero_point), out_dtype::min, out_dtype::max)
+
+    ``block_size == 0`` keeps per-tensor (scalar scale) and per-axis (1-D scale)
+    quantization. ``block_size > 0`` is blocked quantization: ``scale`` has the
+    same rank as ``data``, and index ``i`` along ``axis`` reads scale index
+    ``i // block_size``. A scalar zero point still broadcasts.
 
     Parameters
     ----------
@@ -65,6 +71,10 @@ def quantize(
     out_dtype : str, optional
         The data type of the output tensor.
 
+    block_size : int, optional
+        Blocked quantization size along ``axis``. 0 selects per-tensor or per-axis
+        quantization.
+
     Returns
     -------
     result : tvm.relax.Expr
@@ -78,6 +88,7 @@ def quantize(
             "relax.attrs.QuantizeAttrs",
             axis=axis,
             out_dtype=(out_dtype.dtype if isinstance(out_dtype, _PrimType) else out_dtype),
+            block_size=int(block_size),
         ),
         loc=loc,
         ty=ty,
@@ -90,6 +101,7 @@ def dequantize(
     zero_point: Expr,
     axis: int = -1,
     out_dtype: str = "float32",
+    block_size: int = 0,
     *,
     ty=None,
     loc: Location = UNKNOWN_LOC,
@@ -99,6 +111,8 @@ def dequantize(
     The output shape is the same as input shape.
 
     output = clamp(scale * (input_tensor - zero_point), out_dtype::min, out_dtype::max)
+
+    ``block_size`` has the same meaning as in :py:func:`quantize`.
 
     Parameters
     ----------
@@ -117,6 +131,10 @@ def dequantize(
     out_dtype : str, optional
         The data type of the output tensor.
 
+    block_size : int, optional
+        Blocked quantization size along ``axis``. 0 selects per-tensor or per-axis
+        quantization.
+
     Returns
     -------
     result : tvm.relax.Expr
@@ -130,6 +148,7 @@ def dequantize(
             "relax.attrs.QuantizeAttrs",
             axis=axis,
             out_dtype=(out_dtype.dtype if isinstance(out_dtype, _PrimType) else out_dtype),
+            block_size=int(block_size),
         ),
         loc=loc,
         ty=ty,

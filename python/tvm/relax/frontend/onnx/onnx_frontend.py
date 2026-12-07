@@ -388,8 +388,6 @@ class QuantizeLinear(OnnxOpConverter):
 
     @classmethod
     def _impl_v21(cls, bb, inputs, attr, params):
-        if attr.get("block_size", 0) != 0:
-            raise ValueError("QuantizeLinear blocked quantization is not supported yet.")
         x, scale = inputs[0], inputs[1]
         zp = inputs[2] if len(inputs) > 2 and inputs[2] is not None else None
         axis = attr.get("axis", 1)
@@ -410,12 +408,17 @@ class QuantizeLinear(OnnxOpConverter):
             )
         if zp is None:
             zp = relax.const(0, out_dtype)
-        return relax.op.quantize(x, scale, zp, axis=axis, out_dtype=out_dtype)
+        return relax.op.quantize(
+            x,
+            scale,
+            zp,
+            axis=axis,
+            out_dtype=out_dtype,
+            block_size=int(attr.get("block_size", 0) or 0),
+        )
 
     @classmethod
     def _impl_v23(cls, bb, inputs, attr, params):
-        if attr.get("block_size", 0) != 0:
-            raise ValueError("QuantizeLinear blocked quantization is not supported yet.")
         if attr.get("precision", 0) != 0:
             raise ValueError(
                 "QuantizeLinear with a non-default precision attribute is not supported yet."
@@ -440,7 +443,14 @@ class QuantizeLinear(OnnxOpConverter):
             )
         if zp is None:
             zp = relax.const(0, out_dtype)
-        return relax.op.quantize(x, scale, zp, axis=axis, out_dtype=out_dtype)
+        return relax.op.quantize(
+            x,
+            scale,
+            zp,
+            axis=axis,
+            out_dtype=out_dtype,
+            block_size=int(attr.get("block_size", 0) or 0),
+        )
 
 
 class DequantizeLinear(OnnxOpConverter):
@@ -480,8 +490,6 @@ class DequantizeLinear(OnnxOpConverter):
 
     @classmethod
     def _impl_v21(cls, bb, inputs, attr, params):
-        if attr.get("block_size", 0) != 0:
-            raise ValueError("DequantizeLinear blocked quantization is not supported yet.")
         x, scale = inputs[0], inputs[1]
         zp = inputs[2] if len(inputs) > 2 and inputs[2] is not None else None
         axis = attr.get("axis", 1)
@@ -490,12 +498,17 @@ class DequantizeLinear(OnnxOpConverter):
         out_dtype = scale.ty.dtype.dtype
         if zp is None:
             zp = relax.const(0, x.ty.dtype.dtype)
-        return relax.op.dequantize(x, scale, zp, axis=axis, out_dtype=out_dtype)
+        return relax.op.dequantize(
+            x,
+            scale,
+            zp,
+            axis=axis,
+            out_dtype=out_dtype,
+            block_size=int(attr.get("block_size", 0) or 0),
+        )
 
     @classmethod
     def _impl_v23(cls, bb, inputs, attr, params):
-        if attr.get("block_size", 0) != 0:
-            raise ValueError("DequantizeLinear blocked quantization is not supported yet.")
         x, scale = inputs[0], inputs[1]
         zp = inputs[2] if len(inputs) > 2 and inputs[2] is not None else None
         axis = attr.get("axis", 1)
@@ -505,7 +518,14 @@ class DequantizeLinear(OnnxOpConverter):
         out_dtype = get_type(output_dtype) if output_dtype else scale.ty.dtype.dtype
         if zp is None:
             zp = relax.const(0, x.ty.dtype.dtype)
-        return relax.op.dequantize(x, scale, zp, axis=axis, out_dtype=out_dtype)
+        return relax.op.dequantize(
+            x,
+            scale,
+            zp,
+            axis=axis,
+            out_dtype=out_dtype,
+            block_size=int(attr.get("block_size", 0) or 0),
+        )
 
 
 class DynamicQuantizeLinear(OnnxOpConverter):

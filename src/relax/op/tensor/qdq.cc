@@ -43,17 +43,22 @@ void QuantizeAttrs::RegisterReflection() {
       .def_ro("axis", &QuantizeAttrs::axis,
               "The output channel axis for channel wise quantization/dequantization. "
               "Default value is -1, which corresponds to the last axis.",
-              refl::DefaultValue(-1));
+              refl::DefaultValue(-1))
+      .def_ro("block_size", &QuantizeAttrs::block_size,
+              "Blocked quantization block size along axis. 0 means per-tensor or per-axis.",
+              refl::DefaultValue(0));
 }
 
 TVM_FFI_STATIC_INIT_BLOCK() { QuantizeAttrs::RegisterReflection(); }
 
 /* relax.quantize */
 
-Expr quantize(Expr data, Expr scale, Expr zero_point, int axis, DLDataType out_dtype) {
+Expr quantize(Expr data, Expr scale, Expr zero_point, int axis, DLDataType out_dtype,
+              int block_size) {
   ffi::ObjectPtr<QuantizeAttrs> attrs = ffi::make_object<QuantizeAttrs>();
   attrs->axis = axis;
   attrs->out_dtype = out_dtype;
+  attrs->block_size = block_size;
   static const Op op = Op::Get("relax.quantize");
   return Call(Type::Missing(), op, {std::move(data), std::move(scale), std::move(zero_point)},
               Attrs(attrs));
@@ -62,6 +67,43 @@ Expr quantize(Expr data, Expr scale, Expr zero_point, int axis, DLDataType out_d
 TVM_FFI_STATIC_INIT_BLOCK() {
   namespace refl = tvm::ffi::reflection;
   refl::GlobalDef().def("relax.op.quantize", quantize);
+}
+
+void CheckBlockedParam(const Call& call, const BlockBuilder& ctx, const TensorType& param_ty,
+                       const TensorType& data_ty, int axis, int block_size, int axis_attr,
+                       const ffi::String& param_name) {
+  if (param_ty->ndim != data_ty->ndim) {
+    TVM_FFI_VISIT_THROW(ValueError, call)
+        << call->op << ": blocked " << param_name << " must have the same rank as the input, got "
+        << param_ty->ndim << " for input rank " << data_ty->ndim;
+  }
+  if (!param_ty->shape.has_value() || !data_ty->shape.has_value()) return;
+  const auto* pshape = param_ty->shape.as<ShapeExprObj>();
+  const auto* dshape = data_ty->shape.as<ShapeExprObj>();
+  if (pshape == nullptr || dshape == nullptr) return;
+
+  for (int i = 0; i < data_ty->ndim; ++i) {
+    if (i == axis) continue;
+    if (!ctx->GetAnalyzer()->CanProveEqual(pshape->values[i], dshape->values[i])) {
+      TVM_FFI_VISIT_THROW(ValueError, call)
+          << call->op << ": blocked " << param_name << " extent at dim " << i
+          << " must match the input";
+    }
+  }
+
+  const auto* scale_extent = pshape->values[axis].as<IntImmObj>();
+  const auto* data_extent = dshape->values[axis].as<IntImmObj>();
+  if (scale_extent == nullptr || data_extent == nullptr) return;
+  int64_t param_extent = ffi::Any(scale_extent->value).cast<int64_t>();
+  int64_t input_extent = ffi::Any(data_extent->value).cast<int64_t>();
+  int64_t covered =
+      block_size > 0 ? (input_extent + static_cast<int64_t>(block_size) - 1) / block_size : 0;
+  if (param_extent <= 0 || covered != param_extent) {
+    TVM_FFI_VISIT_THROW(ValueError, call)
+        << call->op << ": block_size " << block_size << " is invalid for axis " << axis_attr
+        << " of extent " << input_extent << " with " << param_name << " extent " << param_extent
+        << "; expected ceil(extent / block_size) == " << param_name << " extent";
+  }
 }
 
 TensorType WithUnknownDtype(const TensorType& input_ty) {
@@ -148,12 +190,29 @@ Type InferTypeQuantize(const Call& call, const BlockBuilder& ctx) {
     return false;
   };
 
+  if (attrs->block_size < 0) {
+    TVM_FFI_VISIT_THROW(ValueError, call)
+        << "relax.quantize: block_size must be non-negative, got " << attrs->block_size;
+  }
+  if (attrs->block_size > 0 && input_ty->ndim == 0) {
+    TVM_FFI_VISIT_THROW(ValueError, call)
+        << "relax.quantize: blocked quantization requires a non-scalar input";
+  }
   if (input_ty->ndim == 0) {
     // A scalar input has no channel axis and only supports per-tensor quantization.
     if (!is_scalar_or_singleton_vector(scale_ty) || !is_scalar_or_singleton_vector(zp_ty)) {
       TVM_FFI_VISIT_THROW(ValueError, call)
           << "relax.quantize: scale and zero_point must be scalar or singleton tensors for "
              "rank-0 input";
+    }
+  } else if (attrs->block_size > 0) {
+    if (!is_scalar_or_singleton_vector(scale_ty)) {
+      CheckBlockedParam(call, ctx, scale_ty, input_ty, axis, attrs->block_size, attrs->axis,
+                        "scale");
+    }
+    if (!is_scalar_or_singleton_vector(zp_ty)) {
+      CheckBlockedParam(call, ctx, zp_ty, input_ty, axis, attrs->block_size, attrs->axis,
+                        "zero_point");
     }
   } else {
     // Check size matching of scale/zp params with input shape at dim = attrs->axis.
@@ -178,10 +237,12 @@ TVM_FFI_STATIC_INIT_BLOCK() {
 
 /* relax.dequantize */
 
-Expr dequantize(Expr data, Expr scale, Expr zero_point, int axis, DLDataType out_dtype) {
+Expr dequantize(Expr data, Expr scale, Expr zero_point, int axis, DLDataType out_dtype,
+                int block_size) {
   ffi::ObjectPtr<QuantizeAttrs> attrs = ffi::make_object<QuantizeAttrs>();
   attrs->axis = axis;
   attrs->out_dtype = out_dtype;
+  attrs->block_size = block_size;
   static const Op op = Op::Get("relax.dequantize");
   return Call(Type::Missing(), op, {std::move(data), std::move(scale), std::move(zero_point)},
               Attrs(attrs));
@@ -271,12 +332,29 @@ Type InferTypeDequantize(const Call& call, const BlockBuilder& ctx) {
     return false;
   };
 
+  if (attrs->block_size < 0) {
+    TVM_FFI_VISIT_THROW(ValueError, call)
+        << "relax.dequantize: block_size must be non-negative, got " << attrs->block_size;
+  }
+  if (attrs->block_size > 0 && input_ty->ndim == 0) {
+    TVM_FFI_VISIT_THROW(ValueError, call)
+        << "relax.dequantize: blocked quantization requires a non-scalar input";
+  }
   if (input_ty->ndim == 0) {
     // A scalar input has no channel axis and only supports per-tensor quantization.
     if (!is_scalar_or_singleton_vector(scale_ty) || !is_scalar_or_singleton_vector(zp_ty)) {
       TVM_FFI_VISIT_THROW(ValueError, call)
           << "relax.dequantize: scale and zero_point must be scalar or singleton tensors for "
              "rank-0 input";
+    }
+  } else if (attrs->block_size > 0) {
+    if (!is_scalar_or_singleton_vector(scale_ty)) {
+      CheckBlockedParam(call, ctx, scale_ty, input_ty, axis, attrs->block_size, attrs->axis,
+                        "scale");
+    }
+    if (!is_scalar_or_singleton_vector(zp_ty)) {
+      CheckBlockedParam(call, ctx, zp_ty, input_ty, axis, attrs->block_size, attrs->axis,
+                        "zero_point");
     }
   } else {
     // Check size matching of scale/zp params with input shape at dim = attrs->axis.

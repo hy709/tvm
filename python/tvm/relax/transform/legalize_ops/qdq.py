@@ -37,6 +37,25 @@ def is_const_scalar(x):
     return isinstance(x, tvm_tirx.ir.IntImm | tvm_tirx.ir.FloatImm)
 
 
+def _normalize_axis(axis: int, rank: int) -> int:
+    if axis < 0:
+        axis += rank
+    return axis
+
+
+def _qparam_value(param, singleton: bool, indices, axis: int, block_size: int):
+    """Read a per-tensor, per-axis, or blocked quantization parameter."""
+    if is_const_scalar(param):
+        return param
+    if singleton:
+        return param[(0,) * len(param.shape)]
+    if block_size:
+        return param[
+            tuple(idx // block_size if i == axis else idx for i, idx in enumerate(indices))
+        ]
+    return param[indices[axis]]
+
+
 def _is_singleton_qparam(qparam: te.Tensor) -> bool:
     """Return True if qparam is a tensor with all dimensions equal to 1."""
     if not isinstance(qparam, te.Tensor):
@@ -55,8 +74,9 @@ def _quantize(bb: BlockBuilder, call: Call) -> Expr:
     Lower relax.quantize into the sequence of simple operations.
     Quantization formula is defined as: out = clip(round(input / scale) + zp, min_val, max_val)
     """
-    axis = call.attrs.axis
+    axis = int(call.attrs.axis)
     out_dtype = call.attrs.out_dtype
+    block_size = int(getattr(call.attrs, "block_size", 0) or 0)
 
     def te_quantize(
         data: te.Tensor,
@@ -67,19 +87,9 @@ def _quantize(bb: BlockBuilder, call: Call) -> Expr:
         zp_singleton = _is_singleton_qparam(zp) if isinstance(zp, te.Tensor) else False
 
         def quantize_compute(*indices):
-            if is_const_scalar(scale):
-                scale_value = scale
-            elif scale_singleton:
-                scale_value = scale[(0,) * len(scale.shape)]
-            else:
-                scale_value = scale[indices[axis]]
-
-            if is_const_scalar(zp):
-                zp_value = zp
-            elif zp_singleton:
-                zp_value = zp[(0,) * len(zp.shape)]
-            else:
-                zp_value = zp[indices[axis]]
+            norm_axis = _normalize_axis(axis, len(indices))
+            scale_value = _qparam_value(scale, scale_singleton, indices, norm_axis, block_size)
+            zp_value = _qparam_value(zp, zp_singleton, indices, norm_axis, block_size)
             scaled = data[indices] / scale_value
             round_val = (te.round(scaled) if "int" in out_dtype else scaled) + zp_value
             return clip_cast(round_val, out_dtype)
@@ -117,8 +127,9 @@ def _dequantize(bb: BlockBuilder, call: Call) -> Expr:
             clipped_out = clip(mul, float32(-65504.0), float32(65504.0))
             out = cast(clipped_out, "float16")
     """
-    axis = call.attrs.axis
+    axis = int(call.attrs.axis)
     out_dtype = call.attrs.out_dtype
+    block_size = int(getattr(call.attrs, "block_size", 0) or 0)
 
     def te_dequantize(
         data: te.Tensor,
@@ -129,19 +140,9 @@ def _dequantize(bb: BlockBuilder, call: Call) -> Expr:
         zp_singleton = _is_singleton_qparam(zp) if isinstance(zp, te.Tensor) else False
 
         def dequantize_compute(*indices):
-            if is_const_scalar(scale):
-                scale_value = scale
-            elif scale_singleton:
-                scale_value = scale[(0,) * len(scale.shape)]
-            else:
-                scale_value = scale[indices[axis]]
-
-            if is_const_scalar(zp):
-                zp_value = zp
-            elif zp_singleton:
-                zp_value = zp[(0,) * len(zp.shape)]
-            else:
-                zp_value = zp[indices[axis]]
+            norm_axis = _normalize_axis(axis, len(indices))
+            scale_value = _qparam_value(scale, scale_singleton, indices, norm_axis, block_size)
+            zp_value = _qparam_value(zp, zp_singleton, indices, norm_axis, block_size)
             dtype = (
                 "float32"
                 if data.dtype.matches_code(DataTypeCode.FLOAT, DataTypeCode.BFLOAT)
