@@ -125,6 +125,47 @@ def test_qdq_op_infer_ty_symbolic():
     )
 
 
+def test_qdq_blocked_infer_ty():
+    bb = relax.BlockBuilder()
+    x = relax.Var("x", R.Tensor((3, 4), "float32"))
+    dx = relax.Var("dx", R.Tensor((3, 4), "uint8"))
+    s = relax.Var("s", R.Tensor((3, 2), "float32"))
+    zp = relax.Var("zp", R.Tensor((3, 2), "uint8"))
+    scalar_zp = relax.Var("scalar_zp", R.Tensor((), "uint8"))
+    _check_inference(
+        bb,
+        relax.op.quantize(x, s, zp, axis=1, out_dtype="uint8", block_size=2),
+        relax.TensorType((3, 4), "uint8"),
+    )
+    _check_inference(
+        bb,
+        relax.op.quantize(x, s, scalar_zp, axis=1, out_dtype="uint8", block_size=2),
+        relax.TensorType((3, 4), "uint8"),
+    )
+    _check_inference(
+        bb,
+        relax.op.dequantize(dx, s, zp, axis=1, out_dtype="float32", block_size=2),
+        relax.TensorType((3, 4), "float32"),
+    )
+    # Remainder block: extent 5, block 3, scale extent ceil(5/3) == 2.
+    x_rem = relax.Var("x_rem", R.Tensor((1, 5), "float32"))
+    s_rem = relax.Var("s_rem", R.Tensor((1, 2), "float32"))
+    _check_inference(
+        bb,
+        relax.op.quantize(x_rem, s_rem, scalar_zp, axis=1, out_dtype="int8", block_size=3),
+        relax.TensorType((1, 5), "int8"),
+    )
+
+
+def test_qdq_blocked_rejects_bad_block_size():
+    bb = relax.BlockBuilder()
+    x = relax.Var("x", R.Tensor((3, 4), "float32"))
+    s = relax.Var("s", R.Tensor((3, 2), "float32"))
+    zp = relax.Var("zp", R.Tensor((3, 2), "uint8"))
+    with pytest.raises(ValueError, match="block_size"):
+        bb.normalize(relax.op.quantize(x, s, zp, axis=1, out_dtype="uint8", block_size=1))
+
+
 def test_qdq_float8_e4m3fn_op_infer_ty_symbolic():
     bb = relax.BlockBuilder()
     n = tirx.Var("n", "int64")

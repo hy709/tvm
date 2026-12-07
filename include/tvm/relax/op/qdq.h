@@ -33,6 +33,9 @@ namespace relax {
 struct QuantizeAttrs : public AttrsObj {
   DLDataType out_dtype;
   int axis;
+  // 0 selects per-tensor or per-axis quantization. A positive value is the
+  // blocked-quantization block size along `axis`.
+  int block_size;
 
   static void RegisterReflection();
   TVM_FFI_DECLARE_OBJECT_INFO_FINAL("relax.attrs.QuantizeAttrs", QuantizeAttrs, AttrsObj);

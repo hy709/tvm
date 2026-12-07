@@ -87,6 +87,22 @@ def get_type(elem_type: str | int) -> str:
     if isinstance(elem_type, str):
         return elem_type
 
+    # ONNX's numpy mapping reports the storage dtype. Float8 codes therefore
+    # come back as float32, and a float8 graph is imported as float32.
+    try:
+        from onnx import TensorProto  # pylint: disable=import-outside-toplevel
+    except ImportError as exception:
+        raise ImportError(f"Unable to import onnx which is required {exception}")
+
+    float8_dtype = {
+        int(TensorProto.FLOAT8E4M3FN): "float8_e4m3fn",
+        int(TensorProto.FLOAT8E4M3FNUZ): "float8_e4m3fnuz",
+        int(TensorProto.FLOAT8E5M2): "float8_e5m2",
+        int(TensorProto.FLOAT8E5M2FNUZ): "float8_e5m2fnuz",
+    }.get(int(elem_type) if isinstance(elem_type, int) else -1)
+    if float8_dtype is not None:
+        return float8_dtype
+
     try:
         from onnx.helper import (  # pylint: disable=import-outside-toplevel
             tensor_dtype_to_np_dtype,
@@ -388,8 +404,6 @@ class QuantizeLinear(OnnxOpConverter):
 
     @classmethod
     def _impl_v21(cls, bb, inputs, attr, params):
-        if attr.get("block_size", 0) != 0:
-            raise ValueError("QuantizeLinear blocked quantization is not supported yet.")
         x, scale = inputs[0], inputs[1]
         zp = inputs[2] if len(inputs) > 2 and inputs[2] is not None else None
         axis = attr.get("axis", 1)
@@ -410,12 +424,17 @@ class QuantizeLinear(OnnxOpConverter):
             )
         if zp is None:
             zp = relax.const(0, out_dtype)
-        return relax.op.quantize(x, scale, zp, axis=axis, out_dtype=out_dtype)
+        return relax.op.quantize(
+            x,
+            scale,
+            zp,
+            axis=axis,
+            out_dtype=out_dtype,
+            block_size=int(attr.get("block_size", 0) or 0),
+        )
 
     @classmethod
     def _impl_v23(cls, bb, inputs, attr, params):
-        if attr.get("block_size", 0) != 0:
-            raise ValueError("QuantizeLinear blocked quantization is not supported yet.")
         if attr.get("precision", 0) != 0:
             raise ValueError(
                 "QuantizeLinear with a non-default precision attribute is not supported yet."
@@ -440,7 +459,14 @@ class QuantizeLinear(OnnxOpConverter):
             )
         if zp is None:
             zp = relax.const(0, out_dtype)
-        return relax.op.quantize(x, scale, zp, axis=axis, out_dtype=out_dtype)
+        return relax.op.quantize(
+            x,
+            scale,
+            zp,
+            axis=axis,
+            out_dtype=out_dtype,
+            block_size=int(attr.get("block_size", 0) or 0),
+        )
 
 
 class DequantizeLinear(OnnxOpConverter):
@@ -480,8 +506,6 @@ class DequantizeLinear(OnnxOpConverter):
 
     @classmethod
     def _impl_v21(cls, bb, inputs, attr, params):
-        if attr.get("block_size", 0) != 0:
-            raise ValueError("DequantizeLinear blocked quantization is not supported yet.")
         x, scale = inputs[0], inputs[1]
         zp = inputs[2] if len(inputs) > 2 and inputs[2] is not None else None
         axis = attr.get("axis", 1)
@@ -490,12 +514,17 @@ class DequantizeLinear(OnnxOpConverter):
         out_dtype = scale.ty.dtype.dtype
         if zp is None:
             zp = relax.const(0, x.ty.dtype.dtype)
-        return relax.op.dequantize(x, scale, zp, axis=axis, out_dtype=out_dtype)
+        return relax.op.dequantize(
+            x,
+            scale,
+            zp,
+            axis=axis,
+            out_dtype=out_dtype,
+            block_size=int(attr.get("block_size", 0) or 0),
+        )
 
     @classmethod
     def _impl_v23(cls, bb, inputs, attr, params):
-        if attr.get("block_size", 0) != 0:
-            raise ValueError("DequantizeLinear blocked quantization is not supported yet.")
         x, scale = inputs[0], inputs[1]
         zp = inputs[2] if len(inputs) > 2 and inputs[2] is not None else None
         axis = attr.get("axis", 1)
@@ -505,7 +534,14 @@ class DequantizeLinear(OnnxOpConverter):
         out_dtype = get_type(output_dtype) if output_dtype else scale.ty.dtype.dtype
         if zp is None:
             zp = relax.const(0, x.ty.dtype.dtype)
-        return relax.op.dequantize(x, scale, zp, axis=axis, out_dtype=out_dtype)
+        return relax.op.dequantize(
+            x,
+            scale,
+            zp,
+            axis=axis,
+            out_dtype=out_dtype,
+            block_size=int(attr.get("block_size", 0) or 0),
+        )
 
 
 class DynamicQuantizeLinear(OnnxOpConverter):

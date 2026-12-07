@@ -15082,36 +15082,99 @@ def test_quantizelinear_float8_saturate_rejected(opset):
         from_onnx(model, opset=opset, keep_params_in_input=True)
 
 
-@pytest.mark.parametrize("opset", [21, 23, 24, 25])
-@pytest.mark.parametrize(
-    "op_name,input_dtype,output_dtype",
-    [
-        ("QuantizeLinear", TensorProto.FLOAT, TensorProto.INT8),
-        ("DequantizeLinear", TensorProto.INT8, TensorProto.FLOAT),
-    ],
-)
-def test_qdq_blocked_quantization_rejected(opset, op_name, input_dtype, output_dtype):
-    node = helper.make_node(
-        op_name,
-        ["x", "scale", "zero_point"],
-        ["y"],
-        axis=1,
-        block_size=2,
-    )
+def _blocked_qdq_model(op_name, x, scale, zp, opset, block_size, output_dtype=None):
+    if op_name == "QuantizeLinear":
+        x_dtype = TensorProto.FLOAT
+        y_dtype = output_dtype if output_dtype is not None else TensorProto.UINT8
+        inputs = ["x", "scale"] if zp is None else ["x", "scale", "zero_point"]
+    else:
+        x_dtype = TensorProto.UINT8
+        y_dtype = TensorProto.FLOAT
+        inputs = ["x", "scale"] if zp is None else ["x", "scale", "zero_point"]
+    node_kwargs = {"axis": 1, "block_size": block_size}
+    if output_dtype is not None and op_name == "QuantizeLinear":
+        node_kwargs["output_dtype"] = output_dtype
+    node = helper.make_node(op_name, inputs, ["y"], **node_kwargs)
+    graph_inputs = [
+        helper.make_tensor_value_info("x", x_dtype, list(x.shape)),
+        helper.make_tensor_value_info("scale", TensorProto.FLOAT, list(scale.shape)),
+    ]
+    values = {"x": x, "scale": scale}
+    if zp is not None:
+        graph_inputs.append(
+            helper.make_tensor_value_info("zero_point", TensorProto.UINT8, list(zp.shape))
+        )
+        values["zero_point"] = zp
     graph = helper.make_graph(
         [node],
         "qdq_blocked_quantization",
-        [
-            helper.make_tensor_value_info("x", input_dtype, [1, 4]),
-            helper.make_tensor_value_info("scale", TensorProto.FLOAT, [1, 2]),
-            helper.make_tensor_value_info("zero_point", TensorProto.INT8, [1, 2]),
-        ],
-        [helper.make_tensor_value_info("y", output_dtype, [1, 4])],
+        graph_inputs,
+        [helper.make_tensor_value_info("y", y_dtype, list(x.shape))],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    return model, values
 
-    with pytest.raises(ValueError, match="blocked quantization"):
-        from_onnx(model, opset=opset, keep_params_in_input=True)
+
+@pytest.mark.parametrize("opset", [21, 23, 24, 25])
+@pytest.mark.parametrize("op_name", ["QuantizeLinear", "DequantizeLinear"])
+def test_qdq_blocked_quantization(opset, op_name):
+    """Blocked scales vary by row, so a per-axis scale cannot represent them."""
+    if op_name == "QuantizeLinear":
+        x = np.array(
+            [[6.0, 12.0, 50.0, 5.0], [1.0, 8.0, 4.0, 5.0], [0.0, 20.0, 10.0, 4.0]],
+            dtype=np.float32,
+        )
+    else:
+        x = np.array([[4, 8, 21, 3], [1, 4, 1, 1], [2, 6, 4, 4]], dtype=np.uint8)
+    scale = np.array([[1.5, 2.5], [3.0, 4.9], [5.1, 6.9]], dtype=np.float32)
+    zp = np.array([[0, 1], [1, 0], [2, 3]], dtype=np.uint8)
+    model, values = _blocked_qdq_model(op_name, x, scale, zp, opset, block_size=2)
+    # Installed ONNX Runtime executes opset 21. Later opsets use the same converter.
+    if opset <= 21:
+        check_correctness(model, values, ir_version=10, opset=opset, atol=1e-5)
+        return
+    reference_model, reference_values = _blocked_qdq_model(op_name, x, scale, zp, 21, block_size=2)
+    expected = run_in_tvm(reference_model, reference_values, ir_version=10, opset=21)
+    got = run_in_tvm(model, values, ir_version=10, opset=opset)
+    tvm_tirx.testing.assert_allclose(got.numpy(), expected.numpy(), rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("op_name", ["QuantizeLinear", "DequantizeLinear"])
+def test_qdq_blocked_quantization_remainder(op_name):
+    """The last block may be shorter than block_size."""
+    scale = np.array([[1.0, 2.0]], dtype=np.float32)
+    zp = np.array([[0, 1]], dtype=np.uint8)
+    if op_name == "QuantizeLinear":
+        x = np.array([[0.0, 1.5, 3.0, 4.0, 8.0]], dtype=np.float32)
+    else:
+        x = np.array([[0, 2, 3, 3, 5]], dtype=np.uint8)
+    model, values = _blocked_qdq_model(op_name, x, scale, zp, opset=21, block_size=3)
+    check_correctness(model, values, ir_version=10, opset=21, atol=1e-5)
+
+
+def test_quantizelinear_blocked_scalar_zero_point():
+    """Omitted zero point stays scalar while the scale is blocked."""
+    x = np.array([[6.0, -8.0, -10.0, 5.0], [1.0, 8.0, 4.0, 5.0]], dtype=np.float32)
+    scale = np.array([[1.5, 2.5], [3.0, 4.9]], dtype=np.float32)
+    model, values = _blocked_qdq_model(
+        "QuantizeLinear",
+        x,
+        scale,
+        None,
+        opset=21,
+        block_size=2,
+        output_dtype=TensorProto.INT8,
+    )
+    check_correctness(model, values, ir_version=10, opset=21, atol=1e-5)
+
+
+def test_qdq_blocked_quantization_invalid_block_size():
+    x = np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)
+    scale = np.array([[1.0, 2.0]], dtype=np.float32)
+    zp = np.array([[0, 0]], dtype=np.uint8)
+    model, _ = _blocked_qdq_model("QuantizeLinear", x, scale, zp, opset=21, block_size=1)
+    with pytest.raises(ValueError, match="block_size"):
+        from_onnx(model, opset=21, keep_params_in_input=True)
 
 
 @pytest.mark.parametrize("opset", [23, 24, 25])
